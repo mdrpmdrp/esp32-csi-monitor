@@ -11,5 +11,6 @@ idf_component_register(
         esp_timer
         app_update
         esp_system
+        esp_ringbuf
     EMBED_TXTFILES "index.html"
 )
