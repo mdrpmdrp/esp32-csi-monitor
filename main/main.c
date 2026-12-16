@@ -18,6 +18,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "ping/ping_sock.h"
+#include "lwip/ip_addr.h"
 
 #define MAX_CSI 640
 #define QDEPTH 16
@@ -95,7 +96,8 @@ static void stop_ping(void){if(ping){esp_ping_stop(ping);esp_ping_delete_session
 static void start_ping(void){
     stop_ping();if(!connected)return;
     esp_netif_t *sta=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");esp_netif_ip_info_t ip={0};if(!sta||esp_netif_get_ip_info(sta,&ip)!=ESP_OK||ip.ip.addr==0)return;
-    esp_ping_config_t c=ESP_PING_DEFAULT_CONFIG();c.target_addr=ip.gw;c.count=ESP_PING_COUNT_INFINITE;c.interval_ms=1000/(actual_hz?actual_hz:requested_hz);c.timeout_ms=c.interval_ms>10?c.interval_ms-2:8;
+    char gateway[16];if(!ip4addr_ntoa_r((const ip4_addr_t *)&ip.gw,gateway,sizeof(gateway)))return;ip_addr_t target={0};if(!ipaddr_aton(gateway,&target))return;
+    esp_ping_config_t c=ESP_PING_DEFAULT_CONFIG();c.target_addr=target;c.count=ESP_PING_COUNT_INFINITE;c.interval_ms=1000/(actual_hz?actual_hz:requested_hz);c.timeout_ms=c.interval_ms>10?c.interval_ms-2:8;
     esp_ping_callbacks_t cb={.on_ping_success=ping_ok,.on_ping_timeout=ping_timeout};
     if(esp_ping_new_session(&c,&cb,&ping)==ESP_OK)esp_ping_start(ping);
 }
