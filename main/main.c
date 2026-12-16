@@ -26,6 +26,7 @@
 #define MAX_HZ 100
 #define DEFAULT_HZ 50
 #define CAL_SAMPLES 200
+#define PI 3.14159265358979323846f
 static const char *TAG="CSI";
 static QueueHandle_t csi_q;
 static RingbufHandle_t metrics_rb;
@@ -43,10 +44,16 @@ static unsigned calibration_count;
 static unsigned sequence;
 static uint32_t rate_window_samples;
 static int64_t rate_window_start;
+#define VITAL_HISTORY 256
+static float vital_history[VITAL_HISTORY];
+static int64_t vital_times[VITAL_HISTORY];
+static unsigned vital_count, vital_head;
+static float previous_phase;
+static bool previous_phase_valid;
 
 typedef struct { int64_t timestamp_us; int8_t rssi; uint16_t len; uint8_t data[MAX_CSI]; } csi_frame_t;
 typedef struct { float amplitude[MAX_CSI/2]; float phase[MAX_CSI/2]; uint16_t count; int rssi; int64_t timestamp_us; uint32_t sequence; } metric_t;
-typedef struct { float score,baseline,threshold; int rssi; uint32_t pps; bool motion,ready,fresh; int remaining; int64_t timestamp_us; } state_t;
+typedef struct { float score,baseline,threshold,heart_rate,resp_rate,vital_confidence; int rssi; uint32_t pps; bool motion,ready,fresh,vital_ready; int remaining; int64_t timestamp_us; } state_t;
 static state_t state={.threshold=3,.remaining=CAL_SAMPLES};
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
@@ -72,11 +79,25 @@ static void csi_cb(void *ctx,wifi_csi_info_t *info) {
     portENTER_CRITICAL_ISR(&lock);csi_samples++;portEXIT_CRITICAL_ISR(&lock);
     if(xQueueSend(csi_q,&f,0)!=pdTRUE){portENTER_CRITICAL_ISR(&lock);queue_overflows++;portEXIT_CRITICAL_ISR(&lock);}
 }
+static void estimate_band(float low,float high,float step,float *frequency,float *confidence){
+    unsigned n=vital_count<VITAL_HISTORY?vital_count:VITAL_HISTORY;if(n<128)return;unsigned start=vital_count==VITAL_HISTORY?vital_head:0;float mean=0;
+    for(unsigned i=0;i<n;i++)mean+=vital_history[(start+i)%VITAL_HISTORY];mean/=n;
+    float best=0,total=0,best_hz=0;int64_t first=vital_times[start];
+    for(float hz=low;hz<=high+0.001f;hz+=step){float re=0,im=0;for(unsigned i=0;i<n;i++){float t=(float)(vital_times[(start+i)%VITAL_HISTORY]-first)/1000000.0f;float a=2.0f*PI*hz*t;float x=vital_history[(start+i)%VITAL_HISTORY]-mean;re+=x*cosf(a);im-=x*sinf(a);}float mag=sqrtf(re*re+im*im);total+=mag;if(mag>best){best=mag;best_hz=hz;}}
+    if(best>0){*frequency=best_hz;*confidence=best/(total+0.0001f);}
+}
+static void update_vitals(float phase,int64_t timestamp_us){
+    if(previous_phase_valid){float delta=phase-previous_phase;while(delta>PI)delta-=2.0f*PI;while(delta<-PI)delta+=2.0f*PI;phase=previous_phase+delta;}
+    previous_phase=phase;previous_phase_valid=true;vital_history[vital_head]=phase;vital_times[vital_head]=timestamp_us;vital_head=(vital_head+1)%VITAL_HISTORY;if(vital_count<VITAL_HISTORY)vital_count++;
+    float heart_hz=0,resp_hz=0,heart_conf=0,resp_conf=0;estimate_band(0.8f,3.0f,0.1f,&heart_hz,&heart_conf);estimate_band(0.1f,0.5f,0.05f,&resp_hz,&resp_conf);
+    if(vital_count>=128){state.heart_rate=heart_hz*60.0f;state.resp_rate=resp_hz*60.0f;state.vital_confidence=heart_conf<resp_conf?heart_conf:resp_conf;state.vital_ready=state.vital_confidence>=0.08f;}
+}
 static void process_frame(const csi_frame_t *f) {
     metric_t m={.count=f->len/2,.rssi=f->rssi,.timestamp_us=f->timestamp_us};
     float score=0;
     for(unsigned i=0;i<m.count;i++){int8_t in=(int8_t)f->data[i*2],qn=(int8_t)f->data[i*2+1];m.amplitude[i]=sqrtf((float)in*in+(float)qn*qn);m.phase[i]=atan2f(qn,in);score+=m.amplitude[i];}
     score=m.count?score/m.count:0;
+    if(m.count)update_vitals(m.phase[m.count/2],f->timestamp_us);
     portENTER_CRITICAL(&lock);
     if(last_csi_us&&f->timestamp_us-last_csi_us>1000000/(requested_hz/2))sample_gaps++;
     last_csi_us=f->timestamp_us; m.sequence=++sequence;
@@ -109,7 +130,7 @@ static esp_err_t root(httpd_req_t *r){return httpd_resp_send(r,index_html_start,
 static esp_err_t api(httpd_req_t *r){
     state_t s;uint32_t cs,iv,ov,gp,ps,pr;int64_t ts;portENTER_CRITICAL(&lock);s=state;cs=csi_samples;iv=invalid_frames;ov=queue_overflows;gp=sample_gaps;ps=ping_sent;pr=ping_received;ts=last_csi_us;portEXIT_CRITICAL(&lock);
     int loss=ps?(int)((ps-(pr>ps?ps:pr))*100/ps):0;char j[1800];
-    int n=snprintf(j,sizeof(j),"{\"fresh\":%s,\"ready\":%s,\"motion\":%s,\"rssi\":%d,\"score\":%.2f,\"baseline\":%.2f,\"threshold\":%.2f,\"remaining\":%d,\"pps\":%lu,\"requestedRate\":%u,\"actualRate\":%u,\"pingLoss\":%d,\"csiSamples\":%lu,\"invalidFrames\":%lu,\"sampleGaps\":%lu,\"queueOverflows\":%lu,\"lastTimestampUs\":%lld}",s.fresh?"true":"false",s.ready?"true":"false",s.motion?"true":"false",s.rssi,s.score,s.baseline,s.threshold,s.remaining,(unsigned long)s.pps,requested_hz,actual_hz,loss,(unsigned long)cs,(unsigned long)iv,(unsigned long)gp,(unsigned long)ov,(long long)ts);
+    int n=snprintf(j,sizeof(j),"{\"fresh\":%s,\"ready\":%s,\"motion\":%s,\"rssi\":%d,\"score\":%.2f,\"baseline\":%.2f,\"threshold\":%.2f,\"remaining\":%d,\"pps\":%lu,\"requestedRate\":%u,\"actualRate\":%u,\"pingLoss\":%d,\"csiSamples\":%lu,\"invalidFrames\":%lu,\"sampleGaps\":%lu,\"queueOverflows\":%lu,\"lastTimestampUs\":%lld,\"vitalReady\":%s,\"heartRate\":%.1f,\"respRate\":%.1f,\"vitalConfidence\":%.2f}",s.fresh?"true":"false",s.ready?"true":"false",s.motion?"true":"false",s.rssi,s.score,s.baseline,s.threshold,s.remaining,(unsigned long)s.pps,requested_hz,actual_hz,loss,(unsigned long)cs,(unsigned long)iv,(unsigned long)gp,(unsigned long)ov,(long long)ts,s.vital_ready?"true":"false",s.heart_rate,s.resp_rate,s.vital_confidence);
     httpd_resp_set_type(r,"application/json");return httpd_resp_send(r,j,n);
 }
 static esp_err_t settings(httpd_req_t *r){
