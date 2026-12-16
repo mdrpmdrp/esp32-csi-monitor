@@ -135,6 +135,6 @@ static void start_server(void){httpd_config_t c=HTTPD_DEFAULT_CONFIG();c.max_uri
 void app_main(void){
     ESP_ERROR_CHECK(nvs_flash_init());load_config();ESP_ERROR_CHECK(esp_netif_init());ESP_ERROR_CHECK(esp_event_loop_create_default());esp_netif_create_default_wifi_sta();esp_netif_create_default_wifi_ap();wifi_init_config_t wc=WIFI_INIT_CONFIG_DEFAULT();ESP_ERROR_CHECK(esp_wifi_init(&wc));esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,events,NULL);esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,events,NULL);
     csi_q=xQueueCreate(QDEPTH,sizeof(csi_frame_t));metrics_rb=xRingbufferCreate(4096,RINGBUF_TYPE_NOSPLIT);configASSERT(csi_q&&metrics_rb);xTaskCreate(processing,"csi_process",8192,NULL,5,NULL);xTaskCreate(traffic_task,"traffic",3072,NULL,3,NULL);
-    wifi_csi_config_t cc={.lltf_en=true,.htltf_en=true,.stbc_htltf2_en=true,.ltf_merge_en=true,.channel_filter_en=true,.manu_scale=false,.shift=0};esp_wifi_set_csi_config(&cc);esp_wifi_set_csi_rx_cb(csi_cb,NULL);esp_wifi_set_csi(true);start_server();ESP_LOGI(TAG,"ready requested=%uHz",requested_hz);
-    configure_wifi();
+    start_server();configure_wifi();
+    wifi_csi_config_t cc={.lltf_en=true,.htltf_en=true,.stbc_htltf2_en=true,.ltf_merge_en=true,.channel_filter_en=true,.manu_scale=false,.shift=0};ESP_ERROR_CHECK(esp_wifi_set_csi_config(&cc));ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(csi_cb,NULL));ESP_ERROR_CHECK(esp_wifi_set_csi(true));ESP_LOGI(TAG,"ready requested=%uHz",requested_hz);
 }
