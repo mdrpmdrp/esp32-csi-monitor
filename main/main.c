@@ -62,12 +62,12 @@ static void save_rate(void) { nvs_handle_t n; if(nvs_open("csi",NVS_READWRITE,&n
 static bool no_bssid(void){for(int i=0;i<6;i++)if(bssid[i])return false;return true;}
 
 static void csi_cb(void *ctx,wifi_csi_info_t *info) {
-    if(!info||!info->buf||info->buf_len<2||info->buf_len>MAX_CSI||(info->buf_len&1)){
+    if(!info||!info->buf||info->len<2||info->len>MAX_CSI||(info->len&1)){
         portENTER_CRITICAL_ISR(&lock);invalid_frames++;portEXIT_CRITICAL_ISR(&lock);return;
     }
     if(!no_bssid()&&memcmp(info->mac,bssid,6))return;
-    csi_frame_t f={.timestamp_us=esp_timer_get_time(),.rssi=info->rx_ctrl.rssi,.len=info->buf_len};
-    memcpy(f.data,info->buf,info->buf_len);
+    csi_frame_t f={.timestamp_us=esp_timer_get_time(),.rssi=info->rx_ctrl.rssi,.len=info->len};
+    memcpy(f.data,info->buf,info->len);
     portENTER_CRITICAL_ISR(&lock);csi_samples++;portEXIT_CRITICAL_ISR(&lock);
     if(xQueueSend(csi_q,&f,0)!=pdTRUE){portENTER_CRITICAL_ISR(&lock);queue_overflows++;portEXIT_CRITICAL_ISR(&lock);}
 }
@@ -106,11 +106,12 @@ static esp_err_t root(httpd_req_t *r){return httpd_resp_send(r,index_html_start,
 static esp_err_t api(httpd_req_t *r){
     state_t s;uint32_t cs,iv,ov,gp,ps,pr;int64_t ts;portENTER_CRITICAL(&lock);s=state;cs=csi_samples;iv=invalid_frames;ov=queue_overflows;gp=sample_gaps;ps=ping_sent;pr=ping_received;ts=last_csi_us;portEXIT_CRITICAL(&lock);
     int loss=ps?(int)((ps-(pr>ps?ps:pr))*100/ps):0;char j[1800];
-    int n=snprintf(j,sizeof(j),"{\"fresh\":%s,\"ready\":%s,\"motion\":%s,\"rssi\":%d,\"score\":%.2f,\"baseline\":%.2f,\"threshold\":%.2f,\"remaining\":%d,\"pps\":%u,\"requestedRate\":%u,\"actualRate\":%u,\"pingLoss\":%d,\"csiSamples\":%u,\"invalidFrames\":%u,\"sampleGaps\":%u,\"queueOverflows\":%u,\"lastTimestampUs\":%lld}",s.fresh?"true":"false",s.ready?"true":"false",s.motion?"true":"false",s.rssi,s.score,s.baseline,s.threshold,s.remaining,s.pps,requested_hz,actual_hz,loss,cs,iv,gp,ov,(long long)ts);
+    int n=snprintf(j,sizeof(j),"{\"fresh\":%s,\"ready\":%s,\"motion\":%s,\"rssi\":%d,\"score\":%.2f,\"baseline\":%.2f,\"threshold\":%.2f,\"remaining\":%d,\"pps\":%lu,\"requestedRate\":%u,\"actualRate\":%u,\"pingLoss\":%d,\"csiSamples\":%lu,\"invalidFrames\":%lu,\"sampleGaps\":%lu,\"queueOverflows\":%lu,\"lastTimestampUs\":%lld}",s.fresh?"true":"false",s.ready?"true":"false",s.motion?"true":"false",s.rssi,s.score,s.baseline,s.threshold,s.remaining,(unsigned long)s.pps,requested_hz,actual_hz,loss,(unsigned long)cs,(unsigned long)iv,(unsigned long)gp,(unsigned long)ov,(long long)ts);
     httpd_resp_set_type(r,"application/json");return httpd_resp_send(r,j,n);
 }
 static esp_err_t settings(httpd_req_t *r){
-    if(!authorized(r))return deny(r);char q[64],v[12];int n=httpd_req_get_url_query_len(r);
+    if(!authorized(r))return deny(r);
+    char q[64],v[12];int n=httpd_req_get_url_query_len(r);
     if(n<=0||n>=sizeof(q)||httpd_req_get_url_query_str(r,q,sizeof(q))!=ESP_OK)return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"query required");
     if(httpd_query_key_value(q,"threshold",v,sizeof(v))==ESP_OK)state.threshold=strtof(v,NULL);
     if(httpd_query_key_value(q,"rate",v,sizeof(v))==ESP_OK){int x=atoi(v);if(x<MIN_HZ||x>MAX_HZ)return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"rate must be 20..100");requested_hz=x;save_rate();actual_hz=x;start_ping();}
