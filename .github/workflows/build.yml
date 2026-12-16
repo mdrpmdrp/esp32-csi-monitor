@@ -40,6 +40,11 @@ jobs:
           echo "Component configuration:"
           cat main/CMakeLists.txt
 
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build ESP-IDF
         uses: espressif/esp-idf-ci-action@v1
         with:
