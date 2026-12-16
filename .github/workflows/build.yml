@@ -4,7 +4,7 @@ name: Build and publish ESP32 CSI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feature/v2-vital-signs]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: ${{ github.ref == 'refs/heads/main' && 'pages' || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -66,6 +66,10 @@ jobs:
 
           ls -lh site/*.bin
 
+      - name: Archive source
+        if: github.ref == 'refs/heads/feature/v2-vital-signs'
+        run: git archive --format=zip --output=site/source.zip HEAD
+
       - uses: actions/upload-artifact@v4
         with:
           name: esp32-csi-firmware
@@ -73,12 +77,15 @@ jobs:
             site/firmware.bin
             site/app.bin
             site/manifest.json
+            site/source.zip
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
         with:
           path: site
 
   deploy:
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
 
