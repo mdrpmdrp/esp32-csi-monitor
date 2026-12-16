@@ -81,7 +81,8 @@ static void csi_cb(void *ctx,wifi_csi_info_t *info) {
 }
 static void estimate_band(float low,float high,float step,float *frequency,float *confidence){
     unsigned n=vital_count<VITAL_HISTORY?vital_count:VITAL_HISTORY;if(n<128)return;unsigned start=vital_count==VITAL_HISTORY?vital_head:0;float mean=0;
-    for(unsigned i=0;i<n;i++)mean+=vital_history[(start+i)%VITAL_HISTORY];mean/=n;
+    for(unsigned i=0;i<n;i++) { mean+=vital_history[(start+i)%VITAL_HISTORY]; }
+    mean/=n;
     float best=0,total=0,best_hz=0;int64_t first=vital_times[start];
     for(float hz=low;hz<=high+0.001f;hz+=step){float re=0,im=0;for(unsigned i=0;i<n;i++){float t=(float)(vital_times[(start+i)%VITAL_HISTORY]-first)/1000000.0f;float a=2.0f*PI*hz*t;float x=vital_history[(start+i)%VITAL_HISTORY]-mean;re+=x*cosf(a);im-=x*sinf(a);}float mag=sqrtf(re*re+im*im);total+=mag;if(mag>best){best=mag;best_hz=hz;}}
     if(best>0){*frequency=best_hz;*confidence=best/(total+0.0001f);}
