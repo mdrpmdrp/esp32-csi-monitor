@@ -1,33 +1,71 @@
+
 name: Build and publish ESP32 CSI
+
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
 permissions:
   contents: read
   pages: write
   id-token: write
+
 concurrency:
   group: pages
   cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify project structure
+        run: |
+          pwd
+          ls -la
+          ls -la main
+
+          test -s CMakeLists.txt
+          test -s main/CMakeLists.txt
+          test -s main/main.c
+          test -s main/index.html
+          test -s partitions.csv
+
+          echo "Checking app_main..."
+          grep -n "void app_main" main/main.c
+
+          echo "Component configuration:"
+          cat main/CMakeLists.txt
+
       - name: Build ESP-IDF
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v5.4.2
           target: esp32
           path: '.'
-          command: idf.py build && idf.py merge-bin -o firmware.bin
+          command: |
+            rm -rf build
+            idf.py set-target esp32
+            idf.py build
+            idf.py merge-bin -o firmware.bin
+
       - name: Prepare installer
         run: |
-          if [ -f firmware.bin ]; then cp firmware.bin site/firmware.bin; else cp build/firmware.bin site/firmware.bin; fi
+          if [ -f firmware.bin ]; then
+            cp firmware.bin site/firmware.bin
+          else
+            cp build/firmware.bin site/firmware.bin
+          fi
+
           cp build/esp32_csi_web.bin site/app.bin
+
           python3 -c 'import json; print(json.dumps({"name":"ESP32 CSI Monitor","version":"${{ github.run_number }}","builds":[{"chipFamily":"ESP32","parts":[{"path":"firmware.bin","offset":0}]}]}))' > site/manifest.json
+
           ls -lh site/*.bin
+
       - uses: actions/upload-artifact@v4
         with:
           name: esp32-csi-firmware
@@ -35,15 +73,19 @@ jobs:
             site/firmware.bin
             site/app.bin
             site/manifest.json
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+
   deploy:
     needs: build
     runs-on: ubuntu-latest
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
       - name: Deploy
         id: deployment
